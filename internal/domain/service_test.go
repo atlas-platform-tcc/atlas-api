@@ -36,7 +36,6 @@ func TestValidate_DefaultsReplicas(t *testing.T) {
 }
 
 func TestValidate_Env(t *testing.T) {
-	// valid env
 	svc, errs := CreateServiceRequest{
 		Name: "svc", Language: "go",
 		Env: []EnvVar{{Name: "LOG_LEVEL", Value: "debug"}, {Name: "PORT", Value: "8080"}},
@@ -48,17 +47,12 @@ func TestValidate_Env(t *testing.T) {
 		t.Errorf("env not carried over: %+v", svc.Env)
 	}
 
-	// invalid name and duplicate
 	cases := map[string][]EnvVar{
 		"empty name":   {{Name: "", Value: "x"}},
 		"invalid name": {{Name: "log-level", Value: "x"}},
-		"lowercase ok": {{Name: "goodName", Value: "x"}}, // actually valid; kept out below
 		"duplicate":    {{Name: "A", Value: "1"}, {Name: "A", Value: "2"}},
 	}
 	for name, env := range cases {
-		if name == "lowercase ok" {
-			continue
-		}
 		t.Run(name, func(t *testing.T) {
 			_, errs := CreateServiceRequest{Name: "svc", Language: "go", Env: env}.Validate()
 			if errs == nil {

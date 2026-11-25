@@ -1,5 +1,3 @@
-// Package provisioner turns a validated intent into an application repository and
-// an infrastructure Pull Request.
 package provisioner
 
 import (
@@ -15,57 +13,41 @@ import (
 	"github.com/atlas-platform-tcc/atlas-api/internal/generator"
 )
 
-// TemplateSource provides the service template files.
 type TemplateSource interface {
 	Fetch(ctx context.Context) (generator.Files, error)
 }
 
-// GitClient creates repositories and opens Pull Requests on the Git provider.
 type GitClient interface {
-	// CreateRepo creates the repository and returns its URL and the initial commit SHA.
 	CreateRepo(ctx context.Context, name string, files generator.Files) (repoURL, commitSHA string, err error)
-	// ProtectBranch enables branch protection on the repository's branch (ADR atlas-api/0019).
 	ProtectBranch(ctx context.Context, repo, branch string) error
 	OpenPR(ctx context.Context, repo, branch string, files generator.Files, title, body, base string) (string, error)
 	// OpenDeletePR opens a Pull Request removing the given paths, returning an empty
 	// URL (no error) when none of them exist on base (idempotent no-op).
 	OpenDeletePR(ctx context.Context, repo, branch string, paths []string, title, body, base string) (string, error)
-	// ArchiveRepo marks the repository read-only (reversible, preserves history).
 	ArchiveRepo(ctx context.Context, name string) error
-	// DeleteRepo permanently deletes the repository (irreversible; force path only).
 	DeleteRepo(ctx context.Context, name string) error
-	// DeletePackage removes the service's container package so an orphan cannot
-	// collide with a future same-named service. A missing package is a no-op.
 	DeletePackage(ctx context.Context, name string) error
 }
 
-// Registry is the container registry the generated CI pushes to, used to pin the
-// base image in the GitOps values (matches the template pipeline: ghcr.io/<org>/<repo>).
 const Registry = "ghcr.io"
 
-// Provisioner composes template fetching/rendering, repository creation, the
-// infrastructure Pull Request and the GitOps Pull Request.
 type Provisioner struct {
 	Templates  TemplateSource
 	Git        GitClient
-	InfraRepo  string              // e.g. "atlas-infra"
-	GitopsRepo string              // e.g. "atlas-gitops"
-	AppCfg     generator.AppConfig // repository coordinates for the Argo CD Application
-	Policy     conformance.Policy  // conformance rule set evaluated at provisioning (ADR atlas-api/0013)
+	InfraRepo  string
+	GitopsRepo string
+	AppCfg     generator.AppConfig
+	Policy     conformance.Policy
 }
 
-// Result carries the URLs produced by a successful provisioning run.
 type Result struct {
 	RepoURL     string
 	InfraPRURL  string
 	GitopsPRURL string
-	URL         string // service URL once merged, e.g. http://<name>.127.0.0.1.nip.io
+	URL         string
 	Conformance domain.ConformanceReport
 }
 
-// Provision creates the application repository and opens the infrastructure and
-// GitOps Pull Requests. None of the PRs is merged automatically — the human
-// merge is the gate (see ADR atlas-api/0006).
 func (p *Provisioner) Provision(ctx context.Context, svc domain.Service) (Result, error) {
 	var res Result
 
@@ -100,7 +82,6 @@ func (p *Provisioner) Provision(ctx context.Context, svc domain.Service) (Result
 		return res, fmt.Errorf("%w: %s", ErrConformanceGate, strings.Join(reasons, "; "))
 	}
 
-	// Infrastructure PR (namespace + optional database) in atlas-infra.
 	infraFiles := generator.Files{
 		"services/svc-" + svc.Name + ".tf": []byte(generator.RenderServiceTF(svc)),
 	}
@@ -110,8 +91,6 @@ func (p *Provisioner) Provision(ctx context.Context, svc domain.Service) (Result
 		return res, err
 	}
 
-	// GitOps PR (Argo CD Application + per-service values with the base image pinned)
-	// in atlas-gitops. The base image is the one CI builds from the initial commit.
 	gitopsFiles := generator.Files{
 		"apps/" + svc.Name + "/application.yaml": []byte(appYAML),
 		"apps/" + svc.Name + "/values.yaml":      []byte(valuesYAML),
@@ -126,11 +105,8 @@ func (p *Provisioner) Provision(ctx context.Context, svc domain.Service) (Result
 	return res, nil
 }
 
-// ErrConformanceGate is returned by Provision when the generated service does not
-// satisfy the policy gate (ADR atlas-api/0016). No Pull Request is opened.
 var ErrConformanceGate = errors.New("conformance gate not satisfied")
 
-// facts extracts the observations the policy asserts over from the generated artifacts.
 func (p *Provisioner) facts(svc domain.Service, img generator.Image, tmpl generator.Files, appYAML, valuesYAML string) conformance.Facts {
 	_, hasCI := tmpl[".github/workflows/ci.yml"]
 	_, hasDeploy := tmpl[".github/workflows/deploy.yml"]
@@ -152,7 +128,6 @@ func (p *Provisioner) facts(svc domain.Service, img generator.Image, tmpl genera
 	}
 }
 
-// secretNameRe flags env var names suggesting a secret value, which must never reach Git.
 var secretNameRe = regexp.MustCompile(`(?i)(password|secret|token|apikey|api[_-]?key|private[_-]?key|credential)`)
 
 func hasSecretLikeEnv(env []domain.EnvVar) bool {
@@ -167,8 +142,6 @@ func hasSecretLikeEnv(env []domain.EnvVar) bool {
 	return false
 }
 
-// DeprovisionResult carries the URLs produced by a successful deprovisioning run.
-// A PR URL is empty when that repository had nothing to remove (idempotent no-op).
 type DeprovisionResult struct {
 	GitopsPRURL    string
 	InfraPRURL     string
@@ -177,10 +150,6 @@ type DeprovisionResult struct {
 	PackageDeleted bool
 }
 
-// Deprovision is the inverse of Provision: it opens PRs removing the service from
-// atlas-gitops and atlas-infra, deletes its container package and disposes of its
-// repository (archived, or deleted when force is set). No PR is merged automatically —
-// the human merge is the gate (ADR atlas-api/0011).
 func (p *Provisioner) Deprovision(ctx context.Context, name string, force bool) (DeprovisionResult, error) {
 	var res DeprovisionResult
 
@@ -206,13 +175,11 @@ func (p *Provisioner) Deprovision(ctx context.Context, name string, force bool) 
 	}
 	res.InfraPRURL = infraPRURL
 
-	// An orphan package would block recreating the service.
 	if err := p.Git.DeletePackage(ctx, name); err != nil {
 		return res, err
 	}
 	res.PackageDeleted = true
 
-	// Archiving is reversible and preserves history; force is for testing/cleanup.
 	if force {
 		if err := p.Git.DeleteRepo(ctx, name); err != nil {
 			return res, err
@@ -270,32 +237,25 @@ const (
 	limMemMi = 128
 )
 
-// LimitCPUMillis is the per-replica CPU limit (millicores) imposed by the base chart.
-// Exported so the day-2 check uses the same budget as the create-phase facts.
 const LimitCPUMillis = 200
 
-// ApprovedImagePrefix is the registry+org prefix an image must carry to satisfy the
-// approved-registry rule. Shared by the create and day-2 checks so both enforce the
-// org, not just the registry.
 func ApprovedImagePrefix(org string) string {
 	return fmt.Sprintf("%s/%s/", Registry, org)
 }
 
-// impactPlan renders the "impact plan" embedded in the provisioning PR: estimated
-// resource footprint plus the conformance report (ADR atlas-api/0015).
 func impactPlan(svc domain.Service, report domain.ConformanceReport) string {
 	var b strings.Builder
 	n := svc.Replicas
-	b.WriteString("## Plano de impacto (gerado pelo Atlas)\n\n")
-	fmt.Fprintf(&b, "**Pegada de recursos** — %d réplica(s):\n", n)
-	fmt.Fprintf(&b, "- CPU: requests %dm · limits %dm (total até %dm)\n", reqCPUm, limCPUm, n*limCPUm)
-	fmt.Fprintf(&b, "- Memória: requests %dMi · limits %dMi (total até %dMi)\n", reqMemMi, limMemMi, n*limMemMi)
+	b.WriteString("## Impact plan (generated by Atlas)\n\n")
+	fmt.Fprintf(&b, "**Resource footprint** — %d replica(s):\n", n)
+	fmt.Fprintf(&b, "- CPU: requests %dm · limits %dm (total up to %dm)\n", reqCPUm, limCPUm, n*limCPUm)
+	fmt.Fprintf(&b, "- Memory: requests %dMi · limits %dMi (total up to %dMi)\n", reqMemMi, limMemMi, n*limMemMi)
 	if svc.Database.Enabled {
-		b.WriteString("- Dependência: PostgreSQL dedicado no namespace (provisionado pelo atlas-infra)\n")
+		b.WriteString("- Dependency: dedicated PostgreSQL in the namespace (provisioned by atlas-infra)\n")
 	}
-	fmt.Fprintf(&b, "\n**Conformidade: %d%%** (%d/%d pontos · %d ok / %d falha[s])\n\n",
+	fmt.Fprintf(&b, "\n**Conformance: %d%%** (%d/%d points · %d passed / %d failed)\n\n",
 		report.Percent, report.Score, report.Max, report.Passed, report.Failed)
-	b.WriteString("| Regra | Severidade | OK |\n| --- | --- | --- |\n")
+	b.WriteString("| Rule | Severity | OK |\n| --- | --- | --- |\n")
 	for _, r := range report.Results {
 		mark := "✅"
 		if !r.Pass {

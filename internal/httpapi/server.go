@@ -1,4 +1,3 @@
-// Package httpapi exposes the Atlas API over HTTP.
 package httpapi
 
 import (
@@ -21,56 +20,43 @@ import (
 	"github.com/atlas-platform-tcc/atlas-api/internal/store"
 )
 
-// Provisioner creates the application repository and opens the infrastructure and
-// GitOps Pull Requests, and undoes them on deprovisioning.
 type Provisioner interface {
 	Provision(ctx context.Context, svc domain.Service) (provisioner.Result, error)
 	Deprovision(ctx context.Context, name string, force bool) (provisioner.DeprovisionResult, error)
 }
 
-// Observer reports the observed state (sync + health) from Argo CD. When nil, the
-// catalog serves only the projected (git) state.
 type Observer interface {
 	AppStatus(ctx context.Context, name string) (argocd.Status, error)
 	AppStatuses(ctx context.Context) (map[string]argocd.Status, error)
 }
 
-// Verifier gathers day-2 facts from the Git provider itself (branch protection,
-// CI-published commit statuses) instead of trusting self-reported values
-// (ADR atlas-api/0019). When nil, those facts stay unverified.
 type Verifier interface {
 	BranchProtected(ctx context.Context, repo string) (bool, error)
 	CommitStatuses(ctx context.Context, repo, sha string) (map[string]domain.CommitStatus, error)
 }
 
-// Server wires the HTTP handlers to the catalog store and (optionally) the
-// provisioner that creates application repositories and the Argo CD observer.
 type Server struct {
 	store       store.Store
 	provisioner Provisioner
 	observer    Observer
 	// spawn runs the async provisioning goroutine (ADR atlas-api/0018); tests override it
 	// to run inline. inflight guards against two goroutines provisioning the same service.
-	spawn    func(func())
-	inflight sync.Map
-	policy   conformance.Policy // used by the day-2 conformance endpoint (ADR atlas-api/0019)
-	verifier Verifier           // verifies day-2 facts in the Git provider (ADR atlas-api/0019)
-	// Registry+org an image must carry on day-2; empty falls back to the registry alone.
+	spawn               func(func())
+	inflight            sync.Map
+	policy              conformance.Policy
+	verifier            Verifier
 	approvedImagePrefix string
 }
 
-// NewServer returns a Server backed by the given store.
 func NewServer(s store.Store) *Server {
 	return &Server{store: s, spawn: func(f func()) { go f() }}
 }
 
-// syncSpawn makes provisioning run inline (tests only, same package).
 func (s *Server) syncSpawn() *Server {
 	s.spawn = func(f func()) { f() }
 	return s
 }
 
-// startProvision claims the in-flight slot for name; false means one is already running.
 func (s *Server) startProvision(name string) bool {
 	_, loaded := s.inflight.LoadOrStore(name, true)
 	return !loaded
@@ -84,38 +70,31 @@ func (s *Server) isProvisioning(name string) bool {
 	return ok
 }
 
-// WithProvisioner enables repository provisioning on POST /services.
 func (s *Server) WithProvisioner(p Provisioner) *Server {
 	s.provisioner = p
 	return s
 }
 
-// WithPolicy provides the conformance policy used by the day-2 check endpoint.
 func (s *Server) WithPolicy(p conformance.Policy) *Server {
 	s.policy = p
 	return s
 }
 
-// WithVerifier enables API-side verification of day-2 facts in the conformance check.
 func (s *Server) WithVerifier(v Verifier) *Server {
 	s.verifier = v
 	return s
 }
 
-// WithApprovedRegistry sets the registry+org prefix the day-2 approved-registry rule
-// requires, matching the create-phase check rather than the registry alone.
 func (s *Server) WithApprovedRegistry(prefix string) *Server {
 	s.approvedImagePrefix = prefix
 	return s
 }
 
-// WithObserver enables augmenting reads with the observed Argo CD state.
 func (s *Server) WithObserver(o Observer) *Server {
 	s.observer = o
 	return s
 }
 
-// Handler builds the HTTP router (Go 1.22 method+path patterns).
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.healthz)
@@ -142,7 +121,7 @@ func imagePinned(image string) bool {
 	}
 	i := strings.LastIndex(image, ":")
 	if i < 0 {
-		return false // no tag at all
+		return false
 	}
 	return pinnedTag.MatchString(image[i+1:])
 }
@@ -221,7 +200,7 @@ func (s *Server) checkConformance(w http.ResponseWriter, r *http.Request) {
 	pol := s.policy.ForPhase(conformance.PhaseDeploy)
 	report := conformance.Evaluate(pol, facts)
 	if unv := unverifiedRuleSummary(report); unv != "" {
-		s.recordEvent(r.Context(), actor, name, domain.EventConformanceSkipped, "warn", "não verificado: "+unv)
+		s.recordEvent(r.Context(), actor, name, domain.EventConformanceSkipped, "warn", "unverified: "+unv)
 	}
 	if ok, _ := pol.Gate(report); !ok {
 		s.recordEvent(r.Context(), actor, name, domain.EventGateBlocked, "blocked", "day-2: "+failedRuleSummary(report))
@@ -282,7 +261,6 @@ func (s *Server) ingestEvent(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusAccepted)
 }
 
-// record appends an audit event from an HTTP request (actor from X-Atlas-Actor).
 func (s *Server) record(r *http.Request, service, evType, outcome, detail string) {
 	actor := r.Header.Get("X-Atlas-Actor")
 	if actor == "" {
@@ -302,7 +280,6 @@ func (s *Server) recordEvent(ctx context.Context, actor, service, evType, outcom
 	}
 }
 
-// deprovisionResponse is the body of an accepted DELETE /services/{name}.
 type deprovisionResponse struct {
 	Name                string `json:"name"`
 	Status              string `json:"status"`
@@ -314,7 +291,6 @@ type deprovisionResponse struct {
 	Message             string `json:"message"`
 }
 
-// errorBody is the standardized error response.
 type errorBody struct {
 	Error   string              `json:"error"`
 	Message string              `json:"message"`
@@ -350,7 +326,7 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 	case err == nil:
 		existed = true
 		if !existing.SameSpec(svc) {
-			s.record(r, svc.Name, domain.EventConflict, "error", "specificação divergente para um nome existente")
+			s.record(r, svc.Name, domain.EventConflict, "error", "different spec for an existing name")
 			writeError(w, http.StatusConflict, errorBody{
 				Error:   "already_exists",
 				Message: "a service with this name already exists with a different specification",
@@ -359,7 +335,7 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 		}
 		switch existing.Status {
 		case domain.StatusProvisioned:
-			s.record(r, svc.Name, domain.EventReplayed, "ok", "replay idempotente (serviço já provisionado)")
+			s.record(r, svc.Name, domain.EventReplayed, "ok", "idempotent replay (service already provisioned)")
 			writeJSON(w, http.StatusOK, existing)
 			return
 		case domain.StatusProvisioning:
@@ -387,7 +363,6 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Without a provisioner the API is register-only.
 	if s.provisioner == nil {
 		status := http.StatusCreated
 		if existed {
@@ -414,8 +389,6 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, svc)
 }
 
-// provisionAsync runs the provisioning off the request path (ADR atlas-api/0018),
-// owning the in-flight slot claimed by startProvision.
 func (s *Server) provisionAsync(svc domain.Service, actor string) {
 	defer s.inflight.Delete(svc.Name)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
@@ -436,7 +409,7 @@ func (s *Server) provisionAsync(svc domain.Service, actor string) {
 		switch {
 		case errors.Is(err, provisioner.ErrConformanceGate):
 			svc.Status = domain.StatusBlocked
-			s.recordEvent(ctx, actor, svc.Name, domain.EventGateBlocked, "blocked", "regras reprovadas: "+failedRuleSummary(res.Conformance))
+			s.recordEvent(ctx, actor, svc.Name, domain.EventGateBlocked, "blocked", "failed rules: "+failedRuleSummary(res.Conformance))
 		default:
 			// A failure before the repo returns the service to "registered", so a re-POST
 			// resumes instead of leaving it stuck.
@@ -445,7 +418,7 @@ func (s *Server) provisionAsync(svc domain.Service, actor string) {
 			} else {
 				svc.Status = domain.StatusRegistered
 			}
-			s.recordEvent(ctx, actor, svc.Name, domain.EventProvisionFailed, "error", "provisionamento não concluído")
+			s.recordEvent(ctx, actor, svc.Name, domain.EventProvisionFailed, "error", "provisioning not completed")
 		}
 		if uerr := s.store.Update(ctx, svc); uerr != nil {
 			log.Printf("update service %q after failed provisioning: %v", svc.Name, uerr)
@@ -529,22 +502,21 @@ func (s *Server) deleteService(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// force permanently deletes the repository instead of archiving it (testing/cleanup).
 	force := r.URL.Query().Get("force") == "true"
 
 	res, err := s.provisioner.Deprovision(r.Context(), name, force)
 	if err != nil {
 		log.Printf("deprovision service %q (force=%t): %v", name, force, err)
-		s.record(r, name, domain.EventDeprovisionFail, "error", "teardown incompleto")
+		s.record(r, name, domain.EventDeprovisionFail, "error", "incomplete teardown")
 		writeError(w, http.StatusBadGateway, errorBody{
 			Error:   "deprovisioning_failed",
 			Message: "the teardown Pull Requests could not be fully opened",
 		})
 		return
 	}
-	disposal := "repositório arquivado"
+	disposal := "repository archived"
 	if force {
-		disposal = "repositório e pacote deletados (force)"
+		disposal = "repository and package deleted (force)"
 	}
 	s.record(r, name, domain.EventDeprovisioned, "ok", disposal)
 
@@ -570,8 +542,6 @@ func (s *Server) deleteService(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// failedRuleFields turns the genuinely failing rules into standardized field errors;
-// unverified ones are reported separately.
 func failedRuleFields(report domain.ConformanceReport) []domain.FieldError {
 	var fields []domain.FieldError
 	for _, r := range report.Results {
@@ -582,8 +552,6 @@ func failedRuleFields(report domain.ConformanceReport) []domain.FieldError {
 	return fields
 }
 
-// failedRuleSummary is a compact "id1, id2" of the genuinely failing rules, for the
-// event detail.
 func failedRuleSummary(report domain.ConformanceReport) string {
 	var ids []string
 	for _, r := range report.Results {
@@ -594,7 +562,6 @@ func failedRuleSummary(report domain.ConformanceReport) string {
 	return strings.Join(ids, ", ")
 }
 
-// unverifiedRuleSummary lists rules that applied but could not be verified.
 func unverifiedRuleSummary(report domain.ConformanceReport) string {
 	var ids []string
 	for _, r := range report.Results {

@@ -1,4 +1,3 @@
-// Package domain holds the service contract, its guardrails and validation.
 package domain
 
 import (
@@ -6,7 +5,6 @@ import (
 	"regexp"
 )
 
-// Guardrails imposed by the platform (the developer does not choose these).
 const (
 	SupportedLanguage = "go"
 	SupportedDatabase = "postgres"
@@ -16,28 +14,22 @@ const (
 	MaxNameLen        = 63
 
 	StatusRegistered     = "registered"
-	StatusProvisioning   = "provisioning" // async provisioning in flight (ADR atlas-api/0018)
+	StatusProvisioning   = "provisioning"
 	StatusRepoCreated    = "repo_created"
 	StatusProvisioned    = "provisioned"
-	StatusBlocked        = "blocked" // refused by the conformance gate (ADR atlas-api/0016)
+	StatusBlocked        = "blocked"
 	StatusDeprovisioning = "deprovisioning"
 )
 
-// dns1123Label matches a valid Kubernetes/DNS-1123 label.
 var dns1123Label = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 
-// envName matches a valid environment variable name (C identifier).
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// EnvVar is an environment variable injected into the service container.
 type EnvVar struct {
 	Name  string `json:"name"`
 	Value string `json:"value"`
 }
 
-// ConformanceResult is the outcome of a single policy rule (ADR atlas-api/0013).
-// Unverified marks a rule that applied but whose fact could not be gathered: best-effort
-// in audit mode, a failure in enforce mode (ADR atlas-api/0016).
 type ConformanceResult struct {
 	ID          string `json:"id"`
 	Description string `json:"description"`
@@ -46,16 +38,11 @@ type ConformanceResult struct {
 	Unverified  bool   `json:"unverified,omitempty"`
 }
 
-// CommitStatus is a commit status published by the CI. The API reads it to verify
-// day-2 facts instead of trusting values self-reported by the deploy pipeline
-// (ADR atlas-api/0019).
 type CommitStatus struct {
 	State       string // success | failure | pending | error
 	Description string
 }
 
-// ConformanceReport is the evaluation of the platform policy against a service.
-// Score/Max are weighted by severity; Percent is the normalized 0..100 result.
 type ConformanceReport struct {
 	Score   int                 `json:"score"`
 	Max     int                 `json:"max"`
@@ -65,13 +52,11 @@ type ConformanceReport struct {
 	Results []ConformanceResult `json:"results"`
 }
 
-// Database describes an optional database dependency for a service.
 type Database struct {
 	Enabled bool   `json:"enabled"`
 	Type    string `json:"type,omitempty"`
 }
 
-// Service is the catalog entity (the validated intent plus its projected state).
 type Service struct {
 	Name        string   `json:"name"`
 	Language    string   `json:"language"`
@@ -82,7 +67,7 @@ type Service struct {
 	RepoURL     string   `json:"repoUrl,omitempty"`
 	InfraPRURL  string   `json:"infraPrUrl,omitempty"`
 	GitopsPRURL string   `json:"gitopsPrUrl,omitempty"`
-	URL         string   `json:"url,omitempty"` // service URL once the GitOps PR is merged
+	URL         string   `json:"url,omitempty"`
 	CreatedAt   string   `json:"createdAt,omitempty"`
 
 	// Read from Argo CD at request time and never persisted: the catalog stays a
@@ -90,13 +75,10 @@ type Service struct {
 	Sync   string `json:"sync,omitempty"`
 	Health string `json:"health,omitempty"`
 
-	// Golden-path metrics emitted at provisioning (ADRs atlas-api/0013, 0014).
 	Conformance *ConformanceReport `json:"conformance,omitempty"`
 	ProvisionMs int64              `json:"provisionMs,omitempty"`
 }
 
-// SameSpec reports whether two services carry the same intent, ignoring projected
-// state. It is the idempotency key: re-posting an identical spec is a safe replay.
 func (s Service) SameSpec(o Service) bool {
 	if s.Name != o.Name || s.Language != o.Language || s.Replicas != o.Replicas ||
 		s.Database != o.Database || len(s.Env) != len(o.Env) {
@@ -110,9 +92,6 @@ func (s Service) SameSpec(o Service) bool {
 	return true
 }
 
-// Event is an append-only audit record of a lifecycle operation (ADR atlas-api/0017).
-// It outlives the service it refers to, capturing what the Git history cannot (e.g. a
-// gate-blocked provisioning that opened no Pull Request).
 type Event struct {
 	ID      int64  `json:"id"`
 	Service string `json:"service"`
@@ -120,10 +99,9 @@ type Event struct {
 	Outcome string `json:"outcome"`         // ok | error | blocked
 	Actor   string `json:"actor,omitempty"` // X-Atlas-Actor header; "api" by default
 	Detail  string `json:"detail,omitempty"`
-	At      string `json:"at"` // RFC3339
+	At      string `json:"at"`
 }
 
-// Event types recorded by the API.
 const (
 	EventRegistered      = "service.registered"
 	EventConformance     = "conformance.evaluated"
@@ -153,8 +131,6 @@ const (
 	EventConformanceUnreachable = "conformance.unreachable"
 )
 
-// IngestableEventTypes are the event types an external actor may POST to the API;
-// every other type is recorded by the API itself.
 var IngestableEventTypes = map[string]bool{
 	EventDeployPromoted: true,
 	EventDeployRollback: true,
@@ -162,8 +138,6 @@ var IngestableEventTypes = map[string]bool{
 	EventInfraDestroyed: true,
 }
 
-// CreateServiceRequest is the JSON contract received by the API. Replicas and
-// Database are pointers so an omitted field can be told apart from a zero value.
 type CreateServiceRequest struct {
 	Name     string    `json:"name"`
 	Language string    `json:"language"`
@@ -172,15 +146,11 @@ type CreateServiceRequest struct {
 	Env      []EnvVar  `json:"env"`
 }
 
-// FieldError is a single validation failure, part of the standardized error body.
 type FieldError struct {
 	Field  string `json:"field"`
 	Reason string `json:"reason"`
 }
 
-// Validate checks the request against the contract and the platform guardrails,
-// accumulating every problem. On success it returns the normalized Service
-// (defaults applied) and a nil slice.
 func (r CreateServiceRequest) Validate() (Service, []FieldError) {
 	var errs []FieldError
 

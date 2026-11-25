@@ -307,7 +307,7 @@ func TestCreateService_GateBlocked(t *testing.T) {
 	st := store.NewMemory()
 	report := domain.ConformanceReport{
 		Max: 3, Percent: 0, Failed: 1,
-		Results: []domain.ConformanceResult{{ID: "image-pinned", Description: "imagem fixada", Severity: "high", Pass: false}},
+		Results: []domain.ConformanceResult{{ID: "image-pinned", Description: "image pinned", Severity: "high", Pass: false}},
 	}
 	h := NewServer(st).WithProvisioner(fakeProvisioner{
 		res: provisioner.Result{RepoURL: "https://github.com/atlas-platform-tcc/payments", Conformance: report},

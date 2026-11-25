@@ -7,11 +7,8 @@ import (
 	"github.com/atlas-platform-tcc/atlas-api/internal/domain"
 )
 
-// Facts are the observations extracted from a service's artifacts, keyed by the
-// names the policy rules reference (e.g. "image.pinned").
 type Facts map[string]any
 
-// severity weights: a high-severity rule is worth more of the score than a low one.
 func weight(severity string) int {
 	switch severity {
 	case "high":
@@ -23,13 +20,11 @@ func weight(severity string) int {
 	}
 }
 
-// Evaluate scores the facts against the policy. Rules whose `When` is false are
-// skipped (not applicable) and do not affect the score.
 func Evaluate(p Policy, facts Facts) domain.ConformanceReport {
 	var rep domain.ConformanceReport
 	for _, r := range p.Rules {
 		if r.When != nil && !eval(*r.When, facts) {
-			continue // rule not applicable (e.g. database not requested)
+			continue
 		}
 		w := weight(r.Severity)
 		// An applicable rule whose fact is missing is always recorded (transparency) but
@@ -62,13 +57,10 @@ func Evaluate(p Policy, facts Facts) domain.ConformanceReport {
 	return rep
 }
 
-// Gate reports whether a report satisfies the policy's gate — the score reaches
-// MinScore and every evaluated Required rule passes — plus the reasons for a failure
-// (ADR atlas-api/0016).
 func (p Policy) Gate(rep domain.ConformanceReport) (bool, []string) {
 	var reasons []string
 	if p.MinScore > 0 && rep.Percent < p.MinScore {
-		reasons = append(reasons, fmt.Sprintf("score %d%% abaixo do mínimo exigido (%d%%)", rep.Percent, p.MinScore))
+		reasons = append(reasons, fmt.Sprintf("score %d%% below the required minimum (%d%%)", rep.Percent, p.MinScore))
 	}
 	required := make(map[string]bool, len(p.Rules))
 	for _, r := range p.Rules {
@@ -80,11 +72,10 @@ func (p Policy) Gate(rep domain.ConformanceReport) (bool, []string) {
 		if !required[res.ID] || res.Pass {
 			continue
 		}
-		// An unverified required rule blocks only in enforce mode.
 		if res.Unverified && !p.enforcing() {
 			continue
 		}
-		reasons = append(reasons, fmt.Sprintf("regra obrigatória não atendida: %s (%s)", res.ID, res.Description))
+		reasons = append(reasons, fmt.Sprintf("required rule not met: %s (%s)", res.ID, res.Description))
 	}
 	return len(reasons) == 0, reasons
 }

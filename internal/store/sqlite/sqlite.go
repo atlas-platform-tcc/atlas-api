@@ -1,5 +1,3 @@
-// Package sqlite implements the catalog Store on top of SQLite (pure-Go driver,
-// no CGO). The catalog is a projection/audit record, not the source of truth.
 package sqlite
 
 import (
@@ -44,13 +42,10 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS idx_events_service ON events(service);`
 
-// Store is a SQLite-backed catalog.
 type Store struct {
 	db *sql.DB
 }
 
-// Open opens (or creates) the SQLite database at dsn and applies the schema.
-// Use dsn ":memory:" for an ephemeral database.
 func Open(dsn string) (*Store, error) {
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -88,7 +83,6 @@ func migrate(db *sql.DB) error {
 	return nil
 }
 
-// Close releases the underlying database handle.
 func (s *Store) Close() error { return s.db.Close() }
 
 func (s *Store) Create(ctx context.Context, svc domain.Service) error {
@@ -145,9 +139,6 @@ func (s *Store) Update(ctx context.Context, svc domain.Service) error {
 	return nil
 }
 
-// Delete removes a service from the catalog. Only the projected row is dropped: the
-// audit trail lives in Git (teardown Pull Requests and the archived repository,
-// ADR atlas-api/0011).
 func (s *Store) Delete(ctx context.Context, name string) error {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM services WHERE name = ?`, name)
 	if err != nil {
@@ -200,7 +191,6 @@ func (s *Store) List(ctx context.Context) ([]domain.Service, error) {
 	return out, nil
 }
 
-// AppendEvent inserts an audit event (append-only; ADR atlas-api/0017).
 func (s *Store) AppendEvent(ctx context.Context, e domain.Event) error {
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO events (service, type, outcome, actor, detail, at) VALUES (?, ?, ?, ?, ?, ?)`,
@@ -211,7 +201,6 @@ func (s *Store) AppendEvent(ctx context.Context, e domain.Event) error {
 	return nil
 }
 
-// ListEvents returns events most-recent-first; an empty service returns the whole feed.
 func (s *Store) ListEvents(ctx context.Context, service string, limit int) ([]domain.Event, error) {
 	query := `SELECT id, service, type, outcome, actor, detail, at FROM events`
 	args := []any{}
@@ -239,7 +228,6 @@ func (s *Store) ListEvents(ctx context.Context, service string, limit int) ([]do
 	return out, rows.Err()
 }
 
-// scanner is satisfied by both *sql.Row and *sql.Rows.
 type scanner interface {
 	Scan(dest ...any) error
 }

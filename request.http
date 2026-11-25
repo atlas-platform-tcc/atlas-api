@@ -1,5 +1,5 @@
-### atlas-api — requisições de teste (VS Code REST Client / JetBrains HTTP Client)
-### Ajuste @port conforme a env PORT da API (default do main.go: 8081).
+### atlas-api — test requests (VS Code REST Client / JetBrains HTTP Client)
+### Set @port to the API's PORT env (main.go default: 8081).
 
 @port = 8081
 @baseUrl = http://localhost:{{port}}
@@ -9,13 +9,13 @@
 ### Health
 GET {{baseUrl}}/healthz
 
-### Listar catálogo
+### List catalog
 GET {{baseUrl}}/services
 
-### Obter um serviço (anexa sync/health se ARGOCD_* estiver configurado)
+### Get a service (attaches sync/health when ARGOCD_* is configured)
 GET {{baseUrl}}/services/{{name}}
 
-### Criar serviço (sem banco) — espera 201; replay idêntico depois → 200
+### Create service (no database) — expects 201; an identical replay afterwards → 200
 POST {{baseUrl}}/services
 Content-Type: application/json
 
@@ -25,7 +25,7 @@ Content-Type: application/json
   "replicas": 2
 }
 
-### Criar serviço (com banco) — habilita a ligação Postgres no chart
+### Create service (with database) — enables the Postgres wiring in the chart
 POST {{baseUrl}}/services
 Content-Type: application/json
 
@@ -39,7 +39,7 @@ Content-Type: application/json
   ]
 }
 
-### Replay idempotente — mesmo spec de {{name}} → espera HTTP 200 (no-op, não reprovisiona)
+### Idempotent replay — same spec as {{name}} → expects HTTP 200 (no-op, does not reprovision)
 POST {{baseUrl}}/services
 Content-Type: application/json
 
@@ -49,7 +49,7 @@ Content-Type: application/json
   "replicas": 2
 }
 
-### Conflito — mesmo nome, spec diferente → espera HTTP 409
+### Conflict — same name, different spec → expects HTTP 409
 POST {{baseUrl}}/services
 Content-Type: application/json
 
@@ -59,7 +59,7 @@ Content-Type: application/json
   "replicas": 5
 }
 
-### Validação — payload inválido → espera HTTP 422 com fields[]
+### Validation — invalid payload → expects HTTP 422 with fields[]
 POST {{baseUrl}}/services
 Content-Type: application/json
 
@@ -69,8 +69,8 @@ Content-Type: application/json
   "replicas": 99
 }
 
-### Deletar (arquiva o repo — reversível) → 202 com os teardown PRs
+### Delete (archives the repo — reversible) → 202 with the teardown PRs
 DELETE {{baseUrl}}/services/{{name}}
 
-### Deletar com force (deleta repo + pacote; para testes) → 202
+### Delete with force (deletes repo + package; for testing) → 202
 DELETE {{baseUrl}}/services/{{dbName}}?force=true

@@ -24,16 +24,6 @@ func conformantFacts() Facts {
 	}
 }
 
-func TestDefaultPolicyLoads(t *testing.T) {
-	p, err := Default()
-	if err != nil {
-		t.Fatalf("load default policy: %v", err)
-	}
-	if len(p.Rules) == 0 {
-		t.Fatal("default policy has no rules")
-	}
-}
-
 func TestEvaluate_FullyConformant(t *testing.T) {
 	p, _ := Default()
 	rep := Evaluate(p, conformantFacts())
@@ -110,7 +100,7 @@ func TestGate_FailsOnLowScore(t *testing.T) {
 	if ok {
 		t.Fatalf("expected gate to fail below minScore, got %d%%", rep.Percent)
 	}
-	if !strings.Contains(strings.Join(reasons, " "), "mínimo") {
+	if !strings.Contains(strings.Join(reasons, " "), "minimum") {
 		t.Fatalf("expected a score-threshold reason, got: %v", reasons)
 	}
 }

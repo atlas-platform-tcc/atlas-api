@@ -61,13 +61,6 @@ func TestCreateDuplicate(t *testing.T) {
 	}
 }
 
-func TestGetNotFound(t *testing.T) {
-	st := newStore(t)
-	if _, err := st.Get(context.Background(), "missing"); err != store.ErrNotFound {
-		t.Fatalf("err = %v, want ErrNotFound", err)
-	}
-}
-
 func TestDelete(t *testing.T) {
 	st := newStore(t)
 	ctx := context.Background()

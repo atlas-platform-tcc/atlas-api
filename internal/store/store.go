@@ -1,5 +1,3 @@
-// Package store defines the catalog persistence (a projection, not the source
-// of truth) and an in-memory implementation used in tests.
 package store
 
 import (
@@ -12,13 +10,10 @@ import (
 )
 
 var (
-	// ErrAlreadyExists is returned when creating a service whose name is taken.
 	ErrAlreadyExists = errors.New("service already exists")
-	// ErrNotFound is returned when a service is not in the catalog.
-	ErrNotFound = errors.New("service not found")
+	ErrNotFound      = errors.New("service not found")
 )
 
-// Store is the catalog of services and their projected state.
 type Store interface {
 	Create(ctx context.Context, s domain.Service) error
 	Update(ctx context.Context, s domain.Service) error
@@ -26,21 +21,16 @@ type Store interface {
 	List(ctx context.Context) ([]domain.Service, error)
 	Delete(ctx context.Context, name string) error
 
-	// AppendEvent records an audit event. Events are never mutated or deleted and they
-	// outlive the service they refer to (ADR atlas-api/0017).
 	AppendEvent(ctx context.Context, e domain.Event) error
-	// ListEvents returns events most-recent-first; an empty service returns the whole feed.
 	ListEvents(ctx context.Context, service string, limit int) ([]domain.Event, error)
 }
 
-// Memory is an in-memory Store, useful for tests and local runs without a DB.
 type Memory struct {
 	mu     sync.RWMutex
 	data   map[string]domain.Service
 	events []domain.Event
 }
 
-// NewMemory returns an empty in-memory catalog.
 func NewMemory() *Memory {
 	return &Memory{data: make(map[string]domain.Service)}
 }

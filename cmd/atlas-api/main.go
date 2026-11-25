@@ -1,4 +1,3 @@
-// Command atlas-api starts the Atlas HTTP API.
 package main
 
 import (
@@ -21,7 +20,6 @@ import (
 )
 
 func main() {
-	// Load .env (real environment variables take precedence).
 	if err := config.LoadDotenv(getenv("ATLAS_ENV_FILE", ".env")); err != nil {
 		log.Printf("load .env: %v", err)
 	}
@@ -33,17 +31,15 @@ func main() {
 	}
 	defer st.Close()
 
-	// One policy for both the creation gate and the day-2 check endpoint.
 	policy, err := conformance.Load(os.Getenv("ATLAS_POLICY_FILE"))
 	if err != nil {
 		log.Fatalf("load conformance policy: %v", err)
 	}
 	if mode := os.Getenv("ATLAS_POLICY_MODE"); mode != "" {
-		policy.Mode = mode // "audit" (default) | "enforce"
+		policy.Mode = mode
 	}
 	srv := httpapi.NewServer(st).WithPolicy(policy)
 
-	// Provisioning (repository creation) is enabled when a token is provided.
 	if token := os.Getenv("GITHUB_TOKEN"); token != "" {
 		org := getenv("ATLAS_ORG", "atlas-platform-tcc")
 		templatesRepo := getenv("ATLAS_TEMPLATES_REPO", "atlas-templates")
@@ -78,8 +74,6 @@ func main() {
 		log.Printf("GITHUB_TOKEN not set — provisioning disabled (register-only)")
 	}
 
-	// Optional: without Argo CD, the catalog serves the projected (git) state only
-	// (ADR atlas-api/0012).
 	if addr := os.Getenv("ARGOCD_ADDR"); addr != "" {
 		if token := os.Getenv("ARGOCD_TOKEN"); token != "" {
 			insecure := getenv("ARGOCD_INSECURE", "true") == "true"
@@ -87,7 +81,6 @@ func main() {
 			srv = srv.WithObserver(client)
 			log.Printf("observed state enabled (argocd %s)", addr)
 
-			// Turns Argo CD status transitions into audit events (ADR atlas-api/0017).
 			interval, err := time.ParseDuration(getenv("ATLAS_OBSERVE_INTERVAL", "30s"))
 			if err != nil {
 				interval = 30 * time.Second

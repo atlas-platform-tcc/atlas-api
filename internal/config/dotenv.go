@@ -1,4 +1,3 @@
-// Package config provides small startup helpers, such as loading a .env file.
 package config
 
 import (
@@ -7,9 +6,6 @@ import (
 	"strings"
 )
 
-// LoadDotenv reads KEY=VALUE pairs from path and sets them in the process
-// environment, without overriding variables already set (real env wins over
-// .env). A missing file is not an error.
 func LoadDotenv(path string) error {
 	f, err := os.Open(path)
 	if err != nil {

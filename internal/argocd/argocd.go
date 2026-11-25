@@ -1,6 +1,3 @@
-// Package argocd is a minimal read-only client for the Argo CD API: it augments the
-// catalog with the observed state (sync + health) without ever writing back, so Git
-// stays the source of truth (ADR atlas-api/0012).
 package argocd
 
 import (
@@ -12,22 +9,17 @@ import (
 	"time"
 )
 
-// Status is the observed state of a service's Argo CD Application.
 type Status struct {
 	Sync   string // e.g. "Synced" / "OutOfSync"
 	Health string // e.g. "Healthy" / "Progressing" / "Degraded" / "Missing"
 }
 
-// Client talks to the Argo CD API server (read-only).
 type Client struct {
 	addr  string
 	token string
 	http  *http.Client
 }
 
-// New returns a Client for the Argo CD API at addr, authenticating with a bearer
-// token. insecure skips TLS verification, required by the self-signed certificate of
-// a default local Argo CD server.
 func New(addr, token string, insecure bool) *Client {
 	tr := &http.Transport{}
 	if insecure {
@@ -40,7 +32,6 @@ func New(addr, token string, insecure bool) *Client {
 	}
 }
 
-// appPayload is the subset of the Argo CD Application JSON the catalog reads.
 type appPayload struct {
 	Metadata struct {
 		Name string `json:"name"`
@@ -55,7 +46,6 @@ func (a appPayload) status() Status {
 	return Status{Sync: a.Status.Sync.Status, Health: a.Status.Health.Status}
 }
 
-// AppStatus returns the observed state of a single Application.
 func (c *Client) AppStatus(ctx context.Context, name string) (Status, error) {
 	var app appPayload
 	if err := c.get(ctx, "/api/v1/applications/"+name, &app); err != nil {
@@ -64,8 +54,6 @@ func (c *Client) AppStatus(ctx context.Context, name string) (Status, error) {
 	return app.status(), nil
 }
 
-// AppStatuses returns the observed state of every Application, keyed by name, so the
-// catalog listing costs one call instead of one request per service.
 func (c *Client) AppStatuses(ctx context.Context) (map[string]Status, error) {
 	var list struct {
 		Items []appPayload `json:"items"`

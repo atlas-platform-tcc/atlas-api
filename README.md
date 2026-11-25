@@ -28,10 +28,14 @@ trail lives in Git. Merge order is indifferent; the human merge is the gate. `DE
 
 | Method | Path | Description |
 | --- | --- | --- |
-| `POST` | `/services` | Validate the intent and register the service |
+| `POST` | `/services` | Validate the intent, register the service and (with a token) provision it asynchronously (`202`) |
 | `GET` | `/services` | List services in the catalog |
 | `GET` | `/services/{name}` | Get one service |
 | `DELETE` | `/services/{name}` | Deprovision: teardown PRs + delete package, archive the repo (`202`; `?force=true` deletes the repo) |
+| `POST` | `/services/{name}/conformance` | Day-2 conformance check of a proposed change (`{ image, replicas }`); `422` if the gate fails |
+| `GET` | `/services/{name}/events` | Audit events for one service (most recent first) |
+| `POST` | `/services/{name}/events` | Ingest an external event (`deploy.*` / `infra.*` only) |
+| `GET` | `/events` | Audit feed for all services |
 | `GET` | `/healthz` | Liveness |
 
 ### Contract (`POST /services`)
@@ -86,57 +90,60 @@ Without a `GITHUB_TOKEN` the API runs in register-only mode. Variables: `GITHUB_
 `ATLAS_TEMPLATES_REPO`/`ATLAS_TEMPLATES_REF`/`ATLAS_TEMPLATE_DIR`, `ATLAS_INFRA_REPO` (`atlas-infra`),
 `ATLAS_GITOPS_REPO` (`atlas-gitops`), `ATLAS_GITOPS_REF` (`main`), `ATLAS_CHART_PATH` (`charts/base`),
 `ATLAS_INGRESS_DOMAIN` (`127.0.0.1.nip.io` — the wildcard domain each service host is derived from),
-`ATLAS_ENV_FILE` (`.env`).
+`ATLAS_ENV_FILE` (`.env`), `ATLAS_POLICY_FILE` (embedded `policy.yaml`), `ATLAS_POLICY_MODE`
+(`audit` | `enforce`).
 
 Optional observed state (ADR atlas-api/0012): set `ARGOCD_ADDR` (e.g. `https://localhost:8083`) and
 `ARGOCD_TOKEN` (a read-only Argo CD token) to have `GET /services` and `GET /services/{name}` attach
 each service's `sync`/`health`. `ARGOCD_INSECURE` (`true`) skips TLS verification for the default
 self-signed Argo CD server. Unset → the catalog serves the projected (git) state only.
 
-## Estado observável (Argo CD)
+## Observed state (Argo CD)
 
-A API pode anexar aos serviços o **status do Argo CD** (`sync`/`health`), ao lado do status da
-aplicação mantido no catálogo. É **opcional e somente-leitura** — o Git continua a fonte da verdade
-(ADR atlas-api/0012). Passos para habilitar num cluster local:
+The API can attach each service's **Argo CD status** (`sync`/`health`) next to the application status
+kept in the catalog. It is **optional and read-only** — Git remains the source of truth
+(ADR atlas-api/0012). When enabled, a poller also turns status transitions into `argocd.*` audit
+events every `ATLAS_OBSERVE_INTERVAL` (`30s`).
 
-A API precisa apenas de leitura. Em vez de emitir um token na conta `admin`, cria-se uma
-conta dedicada `atlas` com RBAC somente-leitura sobre as `Applications`:
+The API only needs read access. Instead of issuing a token for the `admin` account, create a dedicated
+`atlas` account with read-only RBAC over `Applications`. Steps for a local cluster:
 
 ```bash
-# 1. Habilitar a conta 'atlas' com acesso via apiKey (argocd-cm):
+# 1. Enable the 'atlas' account with apiKey access (argocd-cm):
 kubectl -n argocd patch configmap argocd-cm --type merge \
   -p '{"data":{"accounts.atlas":"apiKey"}}'
 
-# 2. Conceder RBAC somente-leitura à conta (argocd-rbac-cm):
+# 2. Grant the account read-only RBAC (argocd-rbac-cm):
 kubectl -n argocd patch configmap argocd-rbac-cm --type merge -p '{"data":{"policy.csv":"p, role:atlas-ro, applications, get, */*, allow\np, role:atlas-ro, applications, list, */*, allow\ng, atlas, role:atlas-ro"}}'
 
-# 3. Reiniciar o argocd-server para aplicar as mudanças de conta/RBAC:
+# 3. Restart argocd-server to apply the account/RBAC changes:
 kubectl -n argocd rollout restart deploy/argocd-server
 kubectl -n argocd rollout status  deploy/argocd-server
 
-# 4. Expor a API do Argo CD (que roda dentro do kind). Deixe rodando em outro terminal:
+# 4. Expose the Argo CD API (running inside kind). Keep it running in another terminal:
 kubectl -n argocd port-forward svc/argocd-server 8083:443
 
-# 5. Autenticar como admin e gerar um token para a conta 'atlas':
-#    (--expires-in aceita uma duração; 8760h = 1 ano; 0 = nunca expira)
+# 5. Log in as admin and generate a token for the 'atlas' account:
+#    (--expires-in takes a duration; 8760h = 1 year; 0 = never expires)
 PW=$(kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d)
 argocd login localhost:8083 --insecure --username admin --password "$PW"
 TOKEN=$(argocd account generate-token --account atlas --expires-in 8760h)
 ```
 
 ```bash
-# 6. Configurar o .env (gitignored — nunca commitar o token):
+# 6. Configure .env (gitignored — never commit the token):
 #    ARGOCD_ADDR=https://localhost:8083
-#    ARGOCD_TOKEN=<valor de $TOKEN>
+#    ARGOCD_TOKEN=<value of $TOKEN>
 #    ARGOCD_INSECURE=true
-# 7. Reiniciar a API; o log confirma: "observed state enabled (argocd https://localhost:8083)".
-# 8. Verificar (serviço cuja Application já existe no cluster, i.e. após o merge do PR gitops):
+# 7. Restart the API; the log confirms: "observed state enabled (argocd https://localhost:8083)".
+# 8. Verify (for a service whose Application already exists in the cluster, i.e. after the gitops PR is merged):
 curl -s localhost:8081/services/<name> | jq '{sync,health}'   # → {"sync":"Synced","health":"Healthy"}
 ```
 
-Notas: `sync`/`health` só aparecem **após o merge do PR gitops** (antes a `Application` não existe →
-404 → campos vazios, sem erro); mantenha o `port-forward` de pé (se cair, a API degrada e serve só
-o estado projetado); o token da conta `atlas` expira conforme `--expires-in` (aqui, 1 ano).
+Notes: `sync`/`health` only appear **after the gitops PR is merged** (before that the `Application`
+does not exist → 404 → empty fields, no error); keep the `port-forward` running (if it drops, the API
+degrades and serves only the projected state); the `atlas` account token expires according to
+`--expires-in` (here, 1 year).
 
 ## Test
 

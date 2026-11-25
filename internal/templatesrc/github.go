@@ -1,5 +1,3 @@
-// Package templatesrc fetches the service template from the atlas-templates repo
-// at runtime, via the GitHub tarball API (no git binary required).
 package templatesrc
 
 import (
@@ -15,13 +13,12 @@ import (
 	"github.com/atlas-platform-tcc/atlas-api/internal/generator"
 )
 
-// GitHub fetches a subdirectory of a GitHub repository as a set of files.
 type GitHub struct {
-	Owner  string // e.g. "atlas-platform-tcc"
-	Repo   string // e.g. "atlas-templates"
-	Ref    string // e.g. "main"
-	SubDir string // e.g. "go-service-template"
-	Token  string // optional; raises rate limits and allows private repos
+	Owner  string
+	Repo   string
+	Ref    string
+	SubDir string
+	Token  string
 	Client *http.Client
 }
 
@@ -32,8 +29,6 @@ func (g *GitHub) client() *http.Client {
 	return http.DefaultClient
 }
 
-// Fetch downloads the repository tarball and returns the files under SubDir,
-// keyed by their path relative to SubDir.
 func (g *GitHub) Fetch(ctx context.Context) (generator.Files, error) {
 	url := fmt.Sprintf("https://api.github.com/repos/%s/%s/tarball/%s", g.Owner, g.Repo, g.Ref)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -89,9 +84,6 @@ func (g *GitHub) Fetch(ctx context.Context) (generator.Files, error) {
 	return files, nil
 }
 
-// relativeTo strips the tarball's top-level directory and the subDir prefix,
-// returning the path relative to subDir. Tarball entries look like
-// "owner-repo-<sha>/go-service-template/deploy/values.yaml".
 func relativeTo(name, subDir string) (string, bool) {
 	parts := strings.SplitN(name, "/", 3)
 	if len(parts) < 3 {

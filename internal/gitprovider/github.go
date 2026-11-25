@@ -1,4 +1,3 @@
-// Package gitprovider creates the application repository on the Git provider.
 package gitprovider
 
 import (
@@ -16,8 +15,6 @@ import (
 
 const apiBase = "https://api.github.com"
 
-// GitHub creates repositories under an organization and pushes commits using the
-// Git Data API (blobs -> tree -> commit -> ref). No git binary needed.
 type GitHub struct {
 	Org     string
 	Token   string
@@ -39,9 +36,6 @@ type treeEntry struct {
 	SHA  string `json:"sha"`
 }
 
-// CreateRepo creates the repository and pushes files as a single commit on main.
-// It returns the repository's web URL and the initial commit SHA (used to pin the
-// base image built from that commit).
 func (g *GitHub) CreateRepo(ctx context.Context, name string, files generator.Files) (repoURL, commitSHA string, err error) {
 	owner := g.Org
 
@@ -104,7 +98,6 @@ func (g *GitHub) CreateRepo(ctx context.Context, name string, files generator.Fi
 		return "", "", fmt.Errorf("create tree: %w", err)
 	}
 
-	// Parentless: a single clean initial commit.
 	var commit struct {
 		SHA string `json:"sha"`
 	}
@@ -131,8 +124,6 @@ func (g *GitHub) CreateRepo(ctx context.Context, name string, files generator.Fi
 	return repo.HTMLURL, commit.SHA, nil
 }
 
-// OpenPR creates a branch off base, commits files on it and opens a Pull Request into
-// base, returning its URL. Existing files are preserved (the tree extends base's).
 func (g *GitHub) OpenPR(ctx context.Context, repo, branch string, files generator.Files, title, body, base string) (string, error) {
 	owner := g.Org
 
@@ -149,7 +140,7 @@ func (g *GitHub) OpenPR(ctx context.Context, repo, branch string, files generato
 		SHA string `json:"sha"`
 	}
 	if err := g.do(ctx, http.MethodPost, fmt.Sprintf("/repos/%s/%s/git/trees", owner, repo), map[string]any{
-		"base_tree": baseTreeSHA, // keep the other files
+		"base_tree": baseTreeSHA,
 		"tree":      tree,
 	}, &treeResp); err != nil {
 		return "", fmt.Errorf("create tree: %w", err)
@@ -234,8 +225,6 @@ func (g *GitHub) ArchiveRepo(ctx context.Context, name string) error {
 	return g.setArchived(ctx, name, true)
 }
 
-// DeleteRepo permanently deletes the repository — irreversible, for the force path of
-// deprovisioning only. A missing repo (404) is a no-op. Requires delete_repo scope.
 func (g *GitHub) DeleteRepo(ctx context.Context, name string) error {
 	switch status, data, err := g.doRaw(ctx, http.MethodDelete, fmt.Sprintf("/repos/%s/%s", g.Org, name), nil); {
 	case err != nil:
@@ -284,8 +273,6 @@ func (g *GitHub) BranchProtected(ctx context.Context, repo string) (bool, error)
 	}
 }
 
-// CommitStatuses returns the commit statuses for a SHA, keyed by context, used to
-// verify CI-published day-2 facts (atlas/scan, atlas/lint, atlas/coverage).
 func (g *GitHub) CommitStatuses(ctx context.Context, repo, sha string) (map[string]domain.CommitStatus, error) {
 	status, data, err := g.doRaw(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/%s/commits/%s/status", g.Org, repo, sha), nil)
 	if err != nil {
@@ -320,9 +307,6 @@ func (g *GitHub) setArchived(ctx context.Context, name string, archived bool) er
 	return nil
 }
 
-// DeletePackage deletes the service's container package so an orphan cannot collide
-// with a future same-named service (ADR atlas-api/0011). A missing package (404) is a
-// no-op. Requires delete:packages scope.
 func (g *GitHub) DeletePackage(ctx context.Context, name string) error {
 	path := fmt.Sprintf("/orgs/%s/packages/container/%s", g.Org, name)
 	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, apiBase+path, nil)
@@ -347,7 +331,6 @@ func (g *GitHub) DeletePackage(ctx context.Context, name string) error {
 	return nil
 }
 
-// baseCommit resolves base's head to its commit SHA and tree SHA.
 func (g *GitHub) baseCommit(ctx context.Context, owner, repo, base string) (commitSHA, treeSHA string, err error) {
 	var ref struct {
 		Object struct {
@@ -368,7 +351,6 @@ func (g *GitHub) baseCommit(ctx context.Context, owner, repo, base string) (comm
 	return ref.Object.SHA, commit.Tree.SHA, nil
 }
 
-// headSHA returns the commit SHA at the tip of a branch.
 func (g *GitHub) headSHA(ctx context.Context, owner, repo, branch string) (string, error) {
 	var ref struct {
 		Object struct {
@@ -381,7 +363,6 @@ func (g *GitHub) headSHA(ctx context.Context, owner, repo, branch string) (strin
 	return ref.Object.SHA, nil
 }
 
-// existingPR returns the URL of an open PR from branch into base, or "" if none.
 func (g *GitHub) existingPR(ctx context.Context, owner, repo, branch, base string) (string, error) {
 	var prs []struct {
 		HTMLURL string `json:"html_url"`
@@ -396,7 +377,6 @@ func (g *GitHub) existingPR(ctx context.Context, owner, repo, branch, base strin
 	return "", nil
 }
 
-// blobTree uploads each file as a blob and returns the tree entries.
 func (g *GitHub) blobTree(ctx context.Context, owner, repo string, files generator.Files) ([]treeEntry, error) {
 	var tree []treeEntry
 	for path, content := range files {
@@ -463,7 +443,7 @@ func (g *GitHub) commitBranchPR(ctx context.Context, owner, repo, branch, baseSH
 	}); {
 	case err != nil:
 		return "", err
-	case status == http.StatusUnprocessableEntity: // PR already exists — look it up
+	case status == http.StatusUnprocessableEntity:
 		return g.existingPR(ctx, owner, repo, branch, base)
 	case status < 200 || status >= 300:
 		return "", fmt.Errorf("open pull request: %d: %s", status, string(data))
@@ -491,8 +471,6 @@ func (g *GitHub) do(ctx context.Context, method, path string, body, out any) err
 	return nil
 }
 
-// doRaw returns the status code and body without treating non-2xx as an error, so
-// callers can branch on specific codes (404, 422) for idempotency.
 func (g *GitHub) doRaw(ctx context.Context, method, path string, body any) (int, []byte, error) {
 	var buf io.Reader
 	if body != nil {
