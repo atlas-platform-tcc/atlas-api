@@ -8,3 +8,5 @@
 # secrets and local state
 .env
 atlas.db
+# atlas-eval output (per-run JSON + results.csv)
+eval-results/
