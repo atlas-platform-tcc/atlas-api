@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/atlas-platform-tcc/atlas-api/internal/conformance"
 	"github.com/atlas-platform-tcc/atlas-api/internal/domain"
@@ -449,5 +450,33 @@ func TestDeleteService_RefusedWhileProvisioning(t *testing.T) {
 	rec := do(t, h, http.MethodDelete, "/services/payments", "")
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("status = %d, want 409; body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+type slowProvisioner struct {
+	fakeProvisioner
+	delay time.Duration
+}
+
+func (p slowProvisioner) Provision(ctx context.Context, svc domain.Service) (provisioner.Result, error) {
+	time.Sleep(p.delay)
+	return p.fakeProvisioner.Provision(ctx, svc)
+}
+
+// A Provision slower than the persist budget must still be recorded as provisioned.
+func TestProvision_SlowProvisionStillPersists(t *testing.T) {
+	st := store.NewMemory()
+	srv := NewServer(st).syncSpawn().WithProvisioner(slowProvisioner{delay: 100 * time.Millisecond})
+	srv.persistTimeout = 50 * time.Millisecond
+	h := srv.Handler()
+
+	_ = do(t, h, http.MethodPost, "/services", `{"name":"payments","language":"go"}`)
+
+	svc, err := st.Get(context.Background(), "payments")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if svc.Status != domain.StatusProvisioned {
+		t.Fatalf("status = %q, want %q", svc.Status, domain.StatusProvisioned)
 	}
 }
