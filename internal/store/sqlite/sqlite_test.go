@@ -135,3 +135,17 @@ func TestListOrdered(t *testing.T) {
 		t.Errorf("unexpected order/len: %+v", list)
 	}
 }
+
+func TestOpen_SetsBusyTimeout(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "atlas.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ms int
+	if err := st.db.QueryRow("PRAGMA busy_timeout").Scan(&ms); err != nil {
+		t.Fatal(err)
+	}
+	if ms != 5000 {
+		t.Fatalf("busy_timeout = %d, want 5000", ms)
+	}
+}

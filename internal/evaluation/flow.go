@@ -452,15 +452,27 @@ func (h *Harness) Teardown(ctx context.Context, name string, force bool, mode st
 	}
 	h.logf("  DELETE /services/%s → %d in %.3fs (force=%t)", name, code, res.APIS, force)
 
-	mo, err := h.merge(ctx, mode, []string{del.GitopsTeardownPRURL, del.InfraTeardownPRURL})
+	// Empty URL: nothing was merged in that repo, so there is no teardown PR.
+	var prs []string
+	for _, u := range []string{del.GitopsTeardownPRURL, del.InfraTeardownPRURL} {
+		if u != "" {
+			prs = append(prs, u)
+		}
+	}
+	if len(prs) == 0 {
+		h.logf("  no teardown PR opened (the service was never merged)")
+		res.Milestones = map[string]float64{}
+		return res, nil
+	}
+	mo, err := h.merge(ctx, mode, prs)
 	if err != nil {
 		return res, err
 	}
 	res.T0, res.T0Source, res.MergedAt = mo.T0, mo.T0Source, mo.MergedAt
 	if len(waitFor) == 0 {
+		// No GoneS: a 0 would skew the teardown mean.
 		h.logf("  nothing to remove from the cluster (never deployed)")
 		res.Milestones = map[string]float64{}
-		res.GoneS = ptr(0)
 		return res, nil
 	}
 	h.logf("  waiting for removal of %v…", waitFor)

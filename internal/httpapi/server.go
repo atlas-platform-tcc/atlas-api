@@ -352,6 +352,10 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrNotFound):
 		svc.CreatedAt = time.Now().UTC().Format(time.RFC3339)
 		if err := s.store.Create(r.Context(), svc); err != nil {
+			if errors.Is(err, store.ErrAlreadyExists) {
+				writeError(w, http.StatusConflict, errorBody{Error: "concurrent_request", Message: "the service is being created by another request; retry"})
+				return
+			}
 			log.Printf("create service %q: %v", svc.Name, err)
 			writeError(w, http.StatusInternalServerError, errorBody{Error: "internal_error", Message: "could not register the service"})
 			return
@@ -379,13 +383,27 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 	if actor == "" {
 		actor = "api"
 	}
+	// The slot is shared with DELETE; re-read under it in case a run just finished.
+	if !s.startProvision(svc.Name) {
+		writeJSON(w, http.StatusAccepted, svc)
+		return
+	}
+	cur, err := s.store.Get(r.Context(), svc.Name)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		s.inflight.Delete(svc.Name)
+		writeError(w, http.StatusConflict, errorBody{Error: "concurrent_request", Message: "the service was removed by a concurrent request; retry"})
+		return
+	case err == nil && cur.Status == domain.StatusProvisioned:
+		s.inflight.Delete(svc.Name)
+		writeJSON(w, http.StatusOK, cur)
+		return
+	}
 	svc.Status = domain.StatusProvisioning
 	if err := s.store.Update(r.Context(), svc); err != nil {
 		log.Printf("mark provisioning %q: %v", svc.Name, err)
 	}
-	if s.startProvision(svc.Name) {
-		s.spawn(func() { s.provisionAsync(svc, actor) })
-	}
+	s.spawn(func() { s.provisionAsync(svc, actor) })
 	writeJSON(w, http.StatusAccepted, svc)
 }
 
@@ -394,10 +412,16 @@ func (s *Server) provisionAsync(svc domain.Service, actor string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 
+	// Separate ctx so the final writes still succeed if Provision timed out.
+	persist, cancelPersist := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelPersist()
+
 	t0 := time.Now()
 	res, err := s.provisioner.Provision(ctx, svc)
-	svc.RepoURL, svc.InfraPRURL, svc.GitopsPRURL = res.RepoURL, res.InfraPRURL, res.GitopsPRURL
-	svc.URL = res.URL
+	svc.RepoURL = firstNonEmpty(res.RepoURL, svc.RepoURL)
+	svc.InfraPRURL = firstNonEmpty(res.InfraPRURL, svc.InfraPRURL)
+	svc.GitopsPRURL = firstNonEmpty(res.GitopsPRURL, svc.GitopsPRURL)
+	svc.URL = firstNonEmpty(res.URL, svc.URL)
 	svc.ProvisionMs = time.Since(t0).Milliseconds()
 	if res.Conformance.Max > 0 {
 		report := res.Conformance
@@ -409,7 +433,7 @@ func (s *Server) provisionAsync(svc domain.Service, actor string) {
 		switch {
 		case errors.Is(err, provisioner.ErrConformanceGate):
 			svc.Status = domain.StatusBlocked
-			s.recordEvent(ctx, actor, svc.Name, domain.EventGateBlocked, "blocked", "failed rules: "+failedRuleSummary(res.Conformance))
+			s.recordEvent(persist, actor, svc.Name, domain.EventGateBlocked, "blocked", "failed rules: "+failedRuleSummary(res.Conformance))
 		default:
 			// A failure before the repo returns the service to "registered", so a re-POST
 			// resumes instead of leaving it stuck.
@@ -418,20 +442,28 @@ func (s *Server) provisionAsync(svc domain.Service, actor string) {
 			} else {
 				svc.Status = domain.StatusRegistered
 			}
-			s.recordEvent(ctx, actor, svc.Name, domain.EventProvisionFailed, "error", "provisioning not completed")
+			s.recordEvent(persist, actor, svc.Name, domain.EventProvisionFailed, "error", "provisioning not completed")
 		}
-		if uerr := s.store.Update(ctx, svc); uerr != nil {
+		if uerr := s.store.Update(persist, svc); uerr != nil {
 			log.Printf("update service %q after failed provisioning: %v", svc.Name, uerr)
 		}
 		return
 	}
 
+	// Events before the status, so clients that stop polling on "provisioned" see them.
+	s.recordEvent(persist, actor, svc.Name, domain.EventConformance, "ok", fmt.Sprintf("score %d%%", res.Conformance.Percent))
+	s.recordEvent(persist, actor, svc.Name, domain.EventProvisioned, "ok", "gitops PR: "+res.GitopsPRURL)
 	svc.Status = domain.StatusProvisioned
-	if uerr := s.store.Update(ctx, svc); uerr != nil {
+	if uerr := s.store.Update(persist, svc); uerr != nil {
 		log.Printf("update service %q after provisioning: %v", svc.Name, uerr)
 	}
-	s.recordEvent(ctx, actor, svc.Name, domain.EventConformance, "ok", fmt.Sprintf("score %d%%", res.Conformance.Percent))
-	s.recordEvent(ctx, actor, svc.Name, domain.EventProvisioned, "ok", "gitops PR: "+res.GitopsPRURL)
+}
+
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
 }
 
 func (s *Server) listServices(w http.ResponseWriter, r *http.Request) {
@@ -501,6 +533,16 @@ func (s *Server) deleteService(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+
+	// Tearing down mid-provision would orphan the provision PRs.
+	if !s.startProvision(name) {
+		writeError(w, http.StatusConflict, errorBody{
+			Error:   "provisioning_in_progress",
+			Message: "the service is still being provisioned; retry once it finishes",
+		})
+		return
+	}
+	defer s.inflight.Delete(name)
 
 	force := r.URL.Query().Get("force") == "true"
 

@@ -70,6 +70,7 @@ func TestValidate_Invalid(t *testing.T) {
 		"missing name":        {CreateServiceRequest{Language: "go"}, "name"},
 		"invalid name upper":  {CreateServiceRequest{Name: "Payments", Language: "go"}, "name"},
 		"invalid name symbol": {CreateServiceRequest{Name: "pay_ments", Language: "go"}, "name"},
+		"name starts digit":   {CreateServiceRequest{Name: "1svc", Language: "go"}, "name"},
 		"missing language":    {CreateServiceRequest{Name: "svc"}, "language"},
 		"language not go":     {CreateServiceRequest{Name: "svc", Language: "python"}, "language"},
 		"replicas too low":    {CreateServiceRequest{Name: "svc", Language: "go", Replicas: intPtr(0)}, "replicas"},

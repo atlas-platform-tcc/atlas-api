@@ -41,8 +41,10 @@ Usage:
       merge the PRs of an already provisioned service → Synced+Healthy
   atlas-eval teardown  --name <svc> [--merge auto|manual] [--yes] [--archive]
       DELETE (force by default) → merge the teardown PRs → Application and namespace gone
-  atlas-eval summary   [--markdown] [--comma]
-      per-metric statistics from <out>/results.csv (n, mean, median, min, max, std dev)
+  atlas-eval summary   [--markdown] [--comma] [--argocd-config 10s/0s]
+      per-metric statistics from <out>/results.csv (n, mean, median, min, max, std dev).
+      Deploy/teardown rows are aggregated within one Argo CD polling setting only
+      (recorded per run as interval/jitter; "unknown" for rows from before it was recorded).
 
 Common flags: --api (ATLAS_API_URL | http://localhost:8081), --out (eval-results),
   --kubectl (kubectl), --argocd-namespace (argocd), --timeout (15m per phase)
@@ -51,6 +53,7 @@ GITHUB_TOKEN is read from the environment or .env (same as atlas-api).
 
 type opts struct {
 	name, api, out, kubectl, argoNS, merge string
+	argoConfig                             string
 	db, yes, teardown, archive             bool
 	markdown, comma                        bool
 	replicas                               int
@@ -81,6 +84,7 @@ func main() {
 	fs.BoolVar(&o.archive, "archive", false, "teardown: archive the repository instead of deleting it")
 	fs.BoolVar(&o.markdown, "markdown", false, "summary: Markdown table")
 	fs.BoolVar(&o.comma, "comma", false, "summary: pt-BR output (decimal comma, Portuguese header)")
+	fs.StringVar(&o.argoConfig, "argocd-config", "", "summary: Argo CD polling setting to aggregate deploy/teardown metrics for (e.g. 10s/0s)")
 	fs.DurationVar(&o.timeout, "timeout", 15*time.Minute, "maximum time per phase")
 	fs.DurationVar(&o.poll, "poll", 100*time.Millisecond, "catalog polling interval while provisioning")
 	_ = fs.Parse(os.Args[2:])
@@ -127,7 +131,8 @@ func measure(ctx context.Context, cmd string, o opts) error {
 		Harness: evaluation.HarnessInfo{
 			Version: gitVersion(), APIURL: o.api,
 			ProvisionPollMs: o.poll.Milliseconds(), MergePollMs: h.MergePoll.Milliseconds(),
-			Clock: "Go monotonic clock (time.Now/Sub); cluster milestones from kubectl watch events",
+			Clock:         "Go monotonic clock (time.Now/Sub); cluster milestones from kubectl watch events",
+			ArgoReconcile: argoReconcile(ctx, o.kubectl, o.argoNS),
 		},
 	}
 	spec := domain.Service{Name: o.name, Language: domain.SupportedLanguage, Replicas: o.replicas}
@@ -244,7 +249,7 @@ func summary(o opts) error {
 		return err
 	}
 	defer f.Close()
-	stats, err := evaluation.Summarize(f)
+	stats, err := evaluation.Summarize(f, o.argoConfig)
 	if err != nil {
 		return err
 	}
@@ -306,4 +311,22 @@ func getenv(k, def string) string {
 		return v
 	}
 	return def
+}
+
+// argoReconcile returns argocd-cm's "interval/jitter" (unset keys: defaults 120s/60s).
+func argoReconcile(ctx context.Context, kubectl, ns string) string {
+	out, err := exec.CommandContext(ctx, kubectl, "-n", ns, "get", "configmap", "argocd-cm", "-o",
+		`jsonpath={.data.timeout\.reconciliation}|{.data.timeout\.reconciliation\.jitter}`).Output()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: could not read argocd-cm (%v); recording the Argo CD setting as %q\n", err, evaluation.UnknownConfig)
+		return evaluation.UnknownConfig
+	}
+	interval, jitter, _ := strings.Cut(strings.TrimSpace(string(out)), "|")
+	if interval == "" {
+		interval = "120s"
+	}
+	if jitter == "" {
+		jitter = "60s"
+	}
+	return interval + "/" + jitter
 }

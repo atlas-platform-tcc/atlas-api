@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -316,7 +317,7 @@ func TestSummarizeAndMetrics(t *testing.T) {
 		"b,s2,deploy.merge_to_ready_s,40.000,x\n" +
 		"c,s3,deploy.merge_to_ready_s,20.000,x\n" +
 		"a,s1,provision.prs_ready_s,10.000,x\n"
-	stats, err := Summarize(strings.NewReader(csv))
+	stats, err := Summarize(strings.NewReader(csv), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,5 +332,34 @@ func TestSummarizeAndMetrics(t *testing.T) {
 	FormatStats(&b, stats, true, true)
 	if !strings.Contains(b.String(), "30,00") {
 		t.Fatalf("decimal comma not applied:\n%s", b.String())
+	}
+}
+
+func TestSummarizeSeparatesArgoConfigs(t *testing.T) {
+	csv := csvHeader + "\n" +
+		"a,s1,provision.prs_ready_s,10.000,x\n" + // old 5-column row
+		"a,s1,deploy.merge_to_ready_s,90.000,x\n" +
+		"b,s2,provision.prs_ready_s,20.000,x,10s/0s\n" +
+		"b,s2,deploy.merge_to_ready_s,30.000,x,10s/0s\n"
+
+	_, err := Summarize(strings.NewReader(csv), "")
+	var mixed *MixedConfigError
+	if !errors.As(err, &mixed) || mixed.Counts[UnknownConfig] != 1 || mixed.Counts["10s/0s"] != 1 {
+		t.Fatalf("want MixedConfigError, got %v", err)
+	}
+
+	stats, err := Summarize(strings.NewReader(csv), "10s/0s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]Stat{}
+	for _, s := range stats {
+		got[s.Metric] = s
+	}
+	if p := got["provision.prs_ready_s"]; p.N != 2 { // provision does not depend on Argo CD
+		t.Errorf("provision N = %d, want 2", p.N)
+	}
+	if d := got["deploy.merge_to_ready_s"]; d.N != 1 || d.Mean != 30 {
+		t.Errorf("deploy = %+v, want only the 10s/0s row", d)
 	}
 }
