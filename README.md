@@ -53,7 +53,7 @@ trail lives in Git. Merge order is indifferent; the human merge is the gate. `DE
 }
 ```
 
-Guardrails: `name` is a DNS-1123 label; `language` must be `go`; `replicas` is 1–10 (default 1);
+Guardrails: `name` is a DNS-1035 label (starts with a letter, since it is also a Terraform module name); `language` must be `go`; `replicas` is 1–10 (default 1);
 `database.type` must be `postgres` when `database.enabled` is true; each `env[].name` is a valid
 environment variable name and unique. The provided `env` flows into the generated repo's
 `deploy/values.yaml` (plus `DB_TYPE` when a database is enabled). Invalid input returns `422` with a
@@ -156,6 +156,7 @@ bin/atlas-eval run --name eval02 --db --teardown
 
 bin/atlas-eval summary                    # n, mean, median, min, max, std dev per metric
 bin/atlas-eval summary --markdown --comma # pt-BR Markdown table for the thesis
+bin/atlas-eval summary --argocd-config 10s/0s # deploy/teardown rows of one Argo CD setting only
 ```
 
 Requires the API running with `GITHUB_TOKEN`, `kubectl` pointing at the cluster, and the Terraform
@@ -195,7 +196,12 @@ directory).
 
 **Limits that remain.** `provision.prs_ready_s` is up to `--poll` late. Use `provision.server_s` for
 the exact duration. `--merge manual` adds up to 1 s from GitHub's timestamp resolution, plus any skew
-between the local clock and GitHub's. Argo CD discovers new `Application`s by polling Git every 30 s
-(no webhook reaches kind), and most of the merge→ready variance comes from that interval, not from
-Atlas. The deploy refuses to start if the namespace or `Application` already exists, so every run
+between the local clock and GitHub's. Argo CD discovers new `Application`s by polling Git every 10 s
+with no jitter (set by `atlas-infra/bootstrap.sh`; no webhook reaches kind), so up to 10 s of
+merge→app.created is that interval, not Atlas. Runs are comparable only under the same setting:
+each run records the setting it ran under (`harness.argoReconcile`, read from `argocd-cm`, also the
+`argocd_reconcile` column of `results.csv`), and `summary` aggregates deploy/teardown metrics within
+one setting only: it fails on a mix and `--argocd-config 10s/0s` picks one. Rows from before the
+setting was recorded are labeled `unknown`. Provision and replay metrics do not depend on Argo CD and
+are always aggregated. The deploy refuses to start if the namespace or `Application` already exists, so every run
 starts from a clean cluster.

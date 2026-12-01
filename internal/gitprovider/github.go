@@ -68,6 +68,18 @@ func (g *GitHub) CreateRepo(ctx context.Context, name string, files generator.Fi
 		if err := g.setArchived(ctx, name, false); err != nil {
 			return "", "", err
 		}
+		// On failure, re-archive so a retry doesn't take the replay path and pin the old SHA.
+		defer func() {
+			if err != nil {
+				if aerr := g.setArchived(context.WithoutCancel(ctx), name, true); aerr != nil {
+					err = fmt.Errorf("%w (re-archive after failed recreate: %v)", err, aerr)
+				}
+			}
+		}()
+		// Protection would reject the force-push; the provisioner re-protects main.
+		if err := g.unprotectBranch(ctx, name, "main"); err != nil {
+			return "", "", err
+		}
 	case status != http.StatusNotFound:
 		return "", "", fmt.Errorf("get repo: %d: %s", status, string(data))
 	}
@@ -233,6 +245,19 @@ func (g *GitHub) DeleteRepo(ctx context.Context, name string) error {
 		return nil
 	case status < 200 || status >= 300:
 		return fmt.Errorf("delete repo %s: %d: %s", name, status, string(data))
+	}
+	return nil
+}
+
+// unprotectBranch removes branch protection (none is not an error).
+func (g *GitHub) unprotectBranch(ctx context.Context, repo, branch string) error {
+	switch status, data, err := g.doRaw(ctx, http.MethodDelete, fmt.Sprintf("/repos/%s/%s/branches/%s/protection", g.Org, repo, branch), nil); {
+	case err != nil:
+		return err
+	case status == http.StatusNotFound:
+		return nil
+	case status < 200 || status >= 300:
+		return fmt.Errorf("unprotect branch %s/%s: %d: %s", repo, branch, status, string(data))
 	}
 	return nil
 }

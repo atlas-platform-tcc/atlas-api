@@ -39,7 +39,12 @@ type HarnessInfo struct {
 	ProvisionPollMs int64  `json:"provisionPollMs"`
 	MergePollMs     int64  `json:"mergePollMs"`
 	Clock           string `json:"clock"`
+	// ArgoReconcile is the Argo CD polling setting of the run, e.g. "10s/0s" (interval/jitter).
+	ArgoReconcile string `json:"argoReconcile"`
 }
+
+// UnknownConfig labels rows recorded before ArgoReconcile existed.
+const UnknownConfig = "unknown"
 
 // Metric is one row of results.csv.
 type Metric struct {
@@ -92,7 +97,7 @@ func (r *Record) Save(dir string) (string, error) {
 	return path, os.WriteFile(path, append(data, '\n'), 0o644)
 }
 
-const csvHeader = "run_id,service,metric,value_s,recorded_at"
+const csvHeader = "run_id,service,metric,value_s,recorded_at,argocd_reconcile"
 
 // AppendCSV appends the record's metrics to <dir>/results.csv (creating it with a header).
 func (r *Record) AppendCSV(dir string) (string, error) {
@@ -112,7 +117,7 @@ func (r *Record) AppendCSV(dir string) (string, error) {
 	}
 	at := time.Now().UTC().Format(time.RFC3339)
 	for _, m := range r.Metrics() {
-		_ = w.Write([]string{r.RunID, r.Service, m.Name, strconv.FormatFloat(m.Value, 'f', 3, 64), at})
+		_ = w.Write([]string{r.RunID, r.Service, m.Name, strconv.FormatFloat(m.Value, 'f', 3, 64), at, r.Harness.ArgoReconcile})
 	}
 	w.Flush()
 	return path, w.Error()
@@ -125,13 +130,39 @@ type Stat struct {
 	Mean, Median, Min, Max, StdDev float64
 }
 
+// dependsOnArgo: provision and replay only involve the API and GitHub.
+func dependsOnArgo(metric string) bool {
+	return strings.HasPrefix(metric, "deploy.") || strings.HasPrefix(metric, "teardown.")
+}
+
+// MixedConfigError: deploy/teardown rows span several Argo CD settings and none was chosen.
+type MixedConfigError struct{ Counts map[string]int }
+
+func (e *MixedConfigError) Error() string {
+	keys := make([]string, 0, len(e.Counts))
+	for k := range e.Counts {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, len(keys))
+	for i, k := range keys {
+		parts[i] = fmt.Sprintf("%s (%d rows)", k, e.Counts[k])
+	}
+	return "deploy/teardown rows come from more than one Argo CD setting: " + strings.Join(parts, ", ") +
+		"; choose one with --argocd-config"
+}
+
 // Summarize reads results.csv rows and computes per-metric statistics (sample std dev).
-func Summarize(r io.Reader) ([]Stat, error) {
-	rows, err := csv.NewReader(r).ReadAll()
+// Deploy/teardown rows are filtered by argoConfig ("" fails on a mix).
+func Summarize(r io.Reader, argoConfig string) ([]Stat, error) {
+	cr := csv.NewReader(r)
+	cr.FieldsPerRecord = -1 // older rows lack argocd_reconcile
+	rows, err := cr.ReadAll()
 	if err != nil {
 		return nil, err
 	}
 	values := map[string][]float64{}
+	configs := map[string]int{}
 	for i, row := range rows {
 		if i == 0 && len(row) > 0 && row[0] == "run_id" {
 			continue
@@ -143,7 +174,20 @@ func Summarize(r io.Reader) ([]Stat, error) {
 		if err != nil {
 			continue
 		}
+		if dependsOnArgo(row[2]) {
+			cfg := UnknownConfig
+			if len(row) >= 6 && row[5] != "" {
+				cfg = row[5]
+			}
+			configs[cfg]++
+			if argoConfig != "" && cfg != argoConfig {
+				continue
+			}
+		}
 		values[row[2]] = append(values[row[2]], v)
+	}
+	if argoConfig == "" && len(configs) > 1 {
+		return nil, &MixedConfigError{Counts: configs}
 	}
 	var out []Stat
 	for name, vs := range values {

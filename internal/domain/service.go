@@ -21,7 +21,8 @@ const (
 	StatusDeprovisioning = "deprovisioning"
 )
 
-var dns1123Label = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+// DNS-1035 label: the name is also a Terraform module name, which can't start with a digit.
+var serviceName = regexp.MustCompile(`^[a-z]([-a-z0-9]*[a-z0-9])?$`)
 
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
@@ -159,8 +160,8 @@ func (r CreateServiceRequest) Validate() (Service, []FieldError) {
 		errs = append(errs, FieldError{"name", "is required"})
 	case len(r.Name) > MaxNameLen:
 		errs = append(errs, FieldError{"name", "must be at most 63 characters"})
-	case !dns1123Label.MatchString(r.Name):
-		errs = append(errs, FieldError{"name", "must be a valid DNS-1123 label (lowercase alphanumeric and '-')"})
+	case !serviceName.MatchString(r.Name):
+		errs = append(errs, FieldError{"name", "must start with a lowercase letter and contain only lowercase alphanumerics and '-'"})
 	}
 
 	switch {

@@ -337,7 +337,7 @@ func TestCreateService_GateBlocked(t *testing.T) {
 
 func TestDeleteService_Accepted(t *testing.T) {
 	st := store.NewMemory()
-	h := NewServer(st).WithProvisioner(fakeProvisioner{deconRes: provisioner.DeprovisionResult{
+	h := NewServer(st).syncSpawn().WithProvisioner(fakeProvisioner{deconRes: provisioner.DeprovisionResult{
 		GitopsPRURL:    "https://github.com/atlas-platform-tcc/atlas-gitops/pull/9",
 		InfraPRURL:     "https://github.com/atlas-platform-tcc/atlas-infra/pull/9",
 		RepoArchived:   true,
@@ -365,7 +365,7 @@ func TestDeleteService_Accepted(t *testing.T) {
 
 func TestDeleteService_Force(t *testing.T) {
 	st := store.NewMemory()
-	h := NewServer(st).WithProvisioner(fakeProvisioner{deconRes: provisioner.DeprovisionResult{
+	h := NewServer(st).syncSpawn().WithProvisioner(fakeProvisioner{deconRes: provisioner.DeprovisionResult{
 		GitopsPRURL:    "https://github.com/atlas-platform-tcc/atlas-gitops/pull/9",
 		InfraPRURL:     "https://github.com/atlas-platform-tcc/atlas-infra/pull/9",
 		PackageDeleted: true,
@@ -408,7 +408,7 @@ func TestDeleteService_ProvisioningDisabled(t *testing.T) {
 
 func TestDeleteService_DeprovisioningFailed(t *testing.T) {
 	st := store.NewMemory()
-	h := NewServer(st).WithProvisioner(fakeProvisioner{deconErr: errors.New("boom")}).Handler()
+	h := NewServer(st).syncSpawn().WithProvisioner(fakeProvisioner{deconErr: errors.New("boom")}).Handler()
 	_ = do(t, h, http.MethodPost, "/services", `{"name":"payments","language":"go"}`)
 
 	rec := do(t, h, http.MethodDelete, "/services/payments", "")
@@ -436,5 +436,18 @@ func TestListServices(t *testing.T) {
 	}
 	if len(services) != 2 {
 		t.Errorf("len = %d, want 2", len(services))
+	}
+}
+
+func TestDeleteService_RefusedWhileProvisioning(t *testing.T) {
+	st := store.NewMemory()
+	srv := NewServer(st).WithProvisioner(fakeProvisioner{})
+	h := srv.Handler()
+	_ = do(t, h, http.MethodPost, "/services", `{"name":"payments","language":"go"}`)
+	srv.inflight.Store("payments", true) // a provisioning goroutine holds the slot
+
+	rec := do(t, h, http.MethodDelete, "/services/payments", "")
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409; body=%s", rec.Code, rec.Body.String())
 	}
 }
