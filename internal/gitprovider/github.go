@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
+	"time"
 
 	"github.com/atlas-platform-tcc/atlas-api/internal/domain"
 	"github.com/atlas-platform-tcc/atlas-api/internal/generator"
@@ -94,6 +96,15 @@ func (g *GitHub) CreateRepo(ctx context.Context, name string, files generator.Fi
 		}, &repo); err != nil {
 			return "", "", fmt.Errorf("create repo: %w", err)
 		}
+		// Until main points at our commit the repo only holds the auto_init README; a
+		// retry would take it as complete (replay path), so drop it on failure.
+		defer func() {
+			if err != nil {
+				if derr := g.DeleteRepo(context.WithoutCancel(ctx), name); derr != nil {
+					err = fmt.Errorf("%w (delete half-created repo: %v)", err, derr)
+				}
+			}
+		}()
 	}
 
 	tree, err := g.blobTree(ctx, owner, name, files)
@@ -419,6 +430,40 @@ func (g *GitHub) blobTree(ctx context.Context, owner, repo string, files generat
 	return tree, nil
 }
 
+// setBranch points branch at sha, creating it or force-updating it. GitHub also answers
+// 422 when a just-created commit is not visible yet, so only "already exists" means
+// update; other 422s are retried.
+func (g *GitHub) setBranch(ctx context.Context, owner, repo, branch, sha string) error {
+	for attempt := 1; ; attempt++ {
+		status, data, err := g.doRaw(ctx, http.MethodPost, fmt.Sprintf("/repos/%s/%s/git/refs", owner, repo), map[string]any{
+			"ref": "refs/heads/" + branch,
+			"sha": sha,
+		})
+		switch {
+		case err != nil:
+			return err
+		case status >= 200 && status < 300:
+			return nil
+		case status == http.StatusUnprocessableEntity && strings.Contains(string(data), "already exists"):
+			if err := g.do(ctx, http.MethodPatch, fmt.Sprintf("/repos/%s/%s/git/refs/heads/%s", owner, repo, branch), map[string]any{
+				"sha":   sha,
+				"force": true,
+			}, nil); err != nil {
+				return fmt.Errorf("update branch: %w", err)
+			}
+			return nil
+		case status == http.StatusUnprocessableEntity && attempt < 5:
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Duration(attempt) * time.Second):
+			}
+		default:
+			return fmt.Errorf("create branch: %d: %s", status, string(data))
+		}
+	}
+}
+
 // commitBranchPR commits treeSHA on the branch and opens a PR into base, returning its
 // URL. No merge is performed — human review is the gate. Re-running never duplicates:
 // the branch is force-updated and an open PR is reused (ADR atlas-api/0009).
@@ -434,21 +479,8 @@ func (g *GitHub) commitBranchPR(ctx context.Context, owner, repo, branch, baseSH
 		return "", fmt.Errorf("create commit: %w", err)
 	}
 
-	switch status, data, err := g.doRaw(ctx, http.MethodPost, fmt.Sprintf("/repos/%s/%s/git/refs", owner, repo), map[string]any{
-		"ref": "refs/heads/" + branch,
-		"sha": commit.SHA,
-	}); {
-	case err != nil:
+	if err := g.setBranch(ctx, owner, repo, branch, commit.SHA); err != nil {
 		return "", err
-	case status == http.StatusUnprocessableEntity:
-		if err := g.do(ctx, http.MethodPatch, fmt.Sprintf("/repos/%s/%s/git/refs/heads/%s", owner, repo, branch), map[string]any{
-			"sha":   commit.SHA,
-			"force": true,
-		}, nil); err != nil {
-			return "", fmt.Errorf("update branch: %w", err)
-		}
-	case status < 200 || status >= 300:
-		return "", fmt.Errorf("create branch: %d: %s", status, string(data))
 	}
 
 	if url, err := g.existingPR(ctx, owner, repo, branch, base); err != nil {
@@ -496,7 +528,24 @@ func (g *GitHub) do(ctx context.Context, method, path string, body, out any) err
 	return nil
 }
 
+// doRaw retries GitHub 5xx responses on idempotent methods (a PATCH here always sets
+// an absolute value, e.g. a ref to a SHA). POSTs are never retried.
 func (g *GitHub) doRaw(ctx context.Context, method, path string, body any) (int, []byte, error) {
+	idempotent := method != http.MethodPost
+	for attempt := 1; ; attempt++ {
+		status, data, err := g.doOnce(ctx, method, path, body)
+		if err != nil || status < 500 || !idempotent || attempt == 3 {
+			return status, data, err
+		}
+		select {
+		case <-ctx.Done():
+			return status, data, nil
+		case <-time.After(time.Duration(attempt) * time.Second):
+		}
+	}
+}
+
+func (g *GitHub) doOnce(ctx context.Context, method, path string, body any) (int, []byte, error) {
 	var buf io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)

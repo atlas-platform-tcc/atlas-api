@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -49,6 +50,12 @@ func (a appPayload) status() Status {
 func (c *Client) AppStatus(ctx context.Context, name string) (Status, error) {
 	var app appPayload
 	if err := c.get(ctx, "/api/v1/applications/"+name, &app); err != nil {
+		// Argo CD answers 403 (not 404) for an app that doesn't exist yet, e.g. before the
+		// GitOps PR is merged: report no state instead of an error.
+		var se *statusError
+		if errors.As(err, &se) && (se.code == http.StatusForbidden || se.code == http.StatusNotFound) {
+			return Status{}, nil
+		}
 		return Status{}, err
 	}
 	return app.status(), nil
@@ -80,7 +87,14 @@ func (c *Client) get(ctx context.Context, path string, dst any) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("argocd %s: %s", path, resp.Status)
+		return &statusError{code: resp.StatusCode, msg: fmt.Sprintf("argocd %s: %s", path, resp.Status)}
 	}
 	return json.NewDecoder(resp.Body).Decode(dst)
 }
+
+type statusError struct {
+	code int
+	msg  string
+}
+
+func (e *statusError) Error() string { return e.msg }

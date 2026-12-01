@@ -43,13 +43,14 @@ type Server struct {
 	// to run inline. inflight guards against two goroutines provisioning the same service.
 	spawn               func(func())
 	inflight            sync.Map
+	persistTimeout      time.Duration // budget for the writes after Provision
 	policy              conformance.Policy
 	verifier            Verifier
 	approvedImagePrefix string
 }
 
 func NewServer(s store.Store) *Server {
-	return &Server{store: s, spawn: func(f func()) { go f() }}
+	return &Server{store: s, spawn: func(f func()) { go f() }, persistTimeout: 10 * time.Second}
 }
 
 func (s *Server) syncSpawn() *Server {
@@ -412,12 +413,13 @@ func (s *Server) provisionAsync(svc domain.Service, actor string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 
-	// Separate ctx so the final writes still succeed if Provision timed out.
-	persist, cancelPersist := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancelPersist()
-
 	t0 := time.Now()
 	res, err := s.provisioner.Provision(ctx, svc)
+
+	// Separate ctx, created only now, so the final writes still succeed after a slow or
+	// timed-out Provision.
+	persist, cancelPersist := context.WithTimeout(context.Background(), s.persistTimeout)
+	defer cancelPersist()
 	svc.RepoURL = firstNonEmpty(res.RepoURL, svc.RepoURL)
 	svc.InfraPRURL = firstNonEmpty(res.InfraPRURL, svc.InfraPRURL)
 	svc.GitopsPRURL = firstNonEmpty(res.GitopsPRURL, svc.GitopsPRURL)
